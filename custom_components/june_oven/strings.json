@@ -178,6 +178,24 @@
           "description": "How long the timer runs, in minutes."
         }
       }
+    },
+    "set_food_stop": {
+      "name": "Set food stop",
+      "description": "Turns the oven off when another thermometer says the food has reached its target. The setting is kept for every cook until it is changed.",
+      "fields": {
+        "enabled": {
+          "name": "Stop at target",
+          "description": "Whether to turn the oven off at the target."
+        },
+        "sensor": {
+          "name": "Thermometer",
+          "description": "The temperature sensor that reads the food. The June probe has its own target on the oven."
+        },
+        "target": {
+          "name": "Target",
+          "description": "The food temperature to stop at, in Home Assistant's temperature unit."
+        }
+      }
     }
   },
   "exceptions": {}

@@ -95,3 +95,7 @@ jobs:
         run: >-
           python -m unittest discover -s tests
           -p "test_history.py" -v
+      - name: Exercise the food stop, offline state and mode temperatures
+        run: >-
+          python -m unittest discover -s tests
+          -p "test_food_stop.py" -v
