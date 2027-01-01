@@ -26,6 +26,7 @@ from .const import (
     PLATFORMS,
 )
 from .coordinator import JuneDataUpdateCoordinator
+from .food_stop import FoodStop
 from .history import CookHistory, async_setup_history
 from .protocol import build_endpoints
 
@@ -95,6 +96,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     coordinator.history = CookHistory(hass, entry, client)
     await coordinator.history.async_load()
+    coordinator.food_stop = FoodStop(hass, entry, coordinator)
+    await coordinator.food_stop.async_load()
     entry.runtime_data = coordinator
     client.async_start_websocket()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

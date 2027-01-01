@@ -180,6 +180,8 @@ class JuneState:
     last_cook_completed: datetime | None = None
     ready: bool = False
     done: bool = False
+    # When the oven last sent its readings.
+    telemetry_at: datetime | None = None
     snapshot_url: str | None = None
     last_ack_status: str | None = None
 
@@ -446,9 +448,11 @@ class JuneClient:
         ``plan_index`` is the toast level - 1 or the grill heat, as for a start.
         """
         self.state.cook_mode = mode
-        self._notify()
         if not self.state.active:
+            self.state.target_temp_c = fahrenheit_to_celsius(temperature_f)
+            self._notify()
             return
+        self._notify()
         await self.async_cancel()
         await asyncio.sleep(0.4)
         await self.async_preheat(mode, temperature_f, plan_index)
@@ -784,6 +788,7 @@ class JuneClient:
             self._start_pulse("ready")
 
     def _apply_telemetry(self, data: Mapping[str, Any]) -> None:
+        self.state.telemetry_at = utcnow()
         sensor_data = data.get("sensor_data")
         if isinstance(sensor_data, dict):
             cavity = sensor_data.get("cavity")

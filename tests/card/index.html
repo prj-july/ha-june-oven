@@ -32,18 +32,22 @@ function oven(slug, device, area, s) {
     entities[id] = { entity_id: id, device_id: device, platform: "june_oven", translation_key: tk };
   };
   const active = s.phase !== "idle";
-  add(`climate.${slug}`, s.unavailable ? "unavailable" : active ? "heat" : "off", {
+  // Offline, Home Assistant keeps only the climate entity's range, and the connectivity sensor says what
+  // the oven was last doing.
+  const gone = s.unavailable || s.offline, c = (f) => (f == null ? null : ((f - 32) * 5) / 9);
+  const last = s.offline && !s.forgotten ? { last_known: { seen: iso(NOW - 3 * 60000), phase: s.phase, mode: s.mode || "bake", current_temp_c: c(s.cur), target_temp_c: c(s.tgt), due: s.remaining ? iso(NOW - 3 * 60000 + s.remaining * 1000) : null } } : {};
+  add(`climate.${slug}`, gone ? "unavailable" : active ? "heat" : "off", gone ? { min_temp: 100, max_temp: 500, target_temp_step: 5, friendly_name: "June Oven" } : {
     current_temperature: s.cur, temperature: s.tgt, preset_mode: s.mode || "bake", hvac_action: active ? "heating" : "off",
     min_temp: 100, max_temp: 500, target_temp_step: 5, friendly_name: "June Oven", preset_modes: ["bake", "roast", "broil", "airfry", "toast"]
   }, "oven");
-  add(eid("sensor", "cook_phase"), s.unavailable ? "unavailable" : s.phase, {}, "cook_phase");
-  add(eid("sensor", "progress"), s.progress ?? "unknown", { unit_of_measurement: "%" }, "progress");
-  add(eid("sensor", "time_remaining"), s.remaining ?? "unknown", { unit_of_measurement: "s" }, "time_remaining");
-  add(eid("sensor", "cook_elapsed"), s.elapsed ?? "unknown", { unit_of_measurement: "s" }, "cook_elapsed");
+  add(eid("sensor", "cook_phase"), gone ? "unavailable" : s.phase, {}, "cook_phase");
+  add(eid("sensor", "progress"), gone ? "unavailable" : s.progress ?? "unknown", { unit_of_measurement: "%" }, "progress");
+  add(eid("sensor", "time_remaining"), gone ? "unavailable" : s.remaining ?? "unknown", { unit_of_measurement: "s" }, "time_remaining");
+  add(eid("sensor", "cook_elapsed"), gone ? "unavailable" : s.elapsed ?? "unknown", { unit_of_measurement: "s" }, "cook_elapsed");
   add(eid("sensor", "probe_temperature"), s.probe ?? "unknown", { unit_of_measurement: "°F" }, "probe_temperature");
   add(eid("sensor", "probe_target"), s.probeTgt ?? "unknown", { unit_of_measurement: "°F" }, "probe_target");
   add(eid("sensor", "last_cook_completed"), s.completed ? iso(s.completed) : "unknown", {}, "last_cook_completed");
-  add(eid("binary_sensor", "connected"), s.offline ? "off" : "on", {}, "connected", { changed: s.offline ? NOW - 3 * 60000 : NOW - 3600000 });
+  add(eid("binary_sensor", "connected"), s.offline ? "off" : "on", last, "connected", { changed: s.offline ? NOW - 3 * 60000 : NOW - 3600000 });
   add(eid("camera", "interior"), "idle", { entity_picture: `still.svg?token=${slug}` }, "interior");
   add(eid("number", "toast_level"), s.toastLevel ?? 5, { min: 1, max: 9, step: 1, mode: "box" }, "toast_level");
   add(eid("number", "grill_heat"), s.grillHeat ?? 0, { min: 0, max: 2, step: 1, mode: "box" }, "grill_heat");
@@ -56,7 +60,7 @@ const SC = {
   cooking: { phase: "cooking", cur: 401, tgt: 400, remaining: 750, elapsed: 750, probe: 128, probeTgt: 145 },
   probeCook: { phase: "cooking", cur: 351, tgt: 350, mode: "roast", probe: 131, probeTgt: 145, elapsed: 1260, progress: 86 },
   done: { phase: "idle", cur: 371, tgt: 400, probe: 146, completed: NOW - 2 * 60000 },
-  offline: { phase: "cooking", cur: 401, tgt: 400, offline: true }
+  offline: { phase: "cooking", cur: 401, tgt: 400, remaining: 930, offline: true }
 };
 // Cook history records, as the integration's june_oven/cook_history returns them (°C).
 const f2c = (f) => Math.round(((f - 32) * 5) / 9 * 10) / 10;

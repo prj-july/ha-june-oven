@@ -105,6 +105,8 @@ control in the middle with − and +, and a slider or a single line under it.
 - Drag the slider, or use **−** and **+**, or tap the number and type it. Enter confirms; Escape
   puts the old value back.
 - Make sure the oven is empty and the door is closed. The card reminds you every time.
+- Each mode opens at the temperature it last ran at, and every temperature is in Home Assistant's
+  unit, °F or °C.
 - The review closes itself after 5 minutes if you don't start, as the oven safety standard
   (UL 1026) asks. **Not now**, × or Escape closes it without changing anything.
 
@@ -141,7 +143,7 @@ can read the card from across the kitchen.
 
 | Done | Offline |
 | --- | --- |
-| <img src="img/dismiss.gif" alt="Animation: the Done screen says Take food out with a green bar; tapping Food is out returns the card to the home screen."> | <img src="img/offline.png" alt="Offline: last reading 401 degrees, greyed, with a dashed bar, last seen 3 minutes ago while cooking."> |
+| <img src="img/dismiss.gif" alt="Animation: the Done screen says Take food out with a green bar; tapping Food is out returns the card to the home screen."> | <img src="img/offline.png" alt="Offline: last reading 401 degrees, greyed, with a dashed bar, last seen 3 minutes ago while cooking, due at 6:42 PM."> |
 | **Take food out** shows for 30 minutes after the cook ends (on a wall tablet the graph stays up too). **Food is out** clears it, and the cook is saved in the [history](#history). | Home Assistant has lost touch with the oven. The last reading stays, greyed, with how long ago it was seen. |
 
 ## Camera
@@ -241,9 +243,9 @@ tablet and your phone can each look the way you like. Your YAML is the starting 
 
 **Food probe:** pick any Home Assistant temperature sensor to use instead of the June probe, such as
 a [Combustion](https://github.com/legrego/homeassistant-combustion) probe's Core Temperature
-(listed first). **Food target** sets its target; with **Stop at target** the card turns the oven
-off when the food reaches it. The oven can't read that thermometer, so a card has to be open for
-the stop to happen.
+(listed first). **Food target** sets its target; with **Stop at target** Home Assistant turns
+the oven off when the food reaches it, whether or not a card is open. The choice is shared by every
+card.
 
 | Setting | Choices | YAML key |
 | --- | --- | --- |
@@ -256,7 +258,7 @@ the stop to happen.
 | Mode icon size | Small, Medium, Large (default) or Fill | `icon_size` |
 | Clock | Automatic, 12-hour or 24-hour | `clock` |
 | Food probe | The June probe, or any temperature sensor, per oven | `probe` |
-| Food target | The other thermometer's target, and Stop at target or Show only | `food_target`, `food_auto_stop` |
+| Food target | The other thermometer's target, and Stop at target or Show only. Home Assistant does the stop, so it works with no card open | `food_target`, `food_auto_stop` |
 | Oven icons | 12 built-in icons or any `mdi:` icon, per oven | `icon` |
 | Oven in Home Assistant | Opens the oven's device page | none |
 
@@ -277,7 +279,8 @@ history.
 
 <p align="center"><img src="img/wall-probe.png" alt="Wall tablet during a probe cook: food at 131 degrees, target 145, Roast at 350 °F, with oven and food lines on the graph."></p>
 
-**Compact, one row:**
+**Compact, one row.** **Start…** opens the cook modes in a window, with the same review as the full
+card.
 
 <img src="img/compact-preheat.png" alt="Compact card: preheating at 312 degrees with a Stop button.">
 <img src="img/compact-cooking.png" alt="Compact card: 12:30 left, cooking, done at 6:42 PM, with a Stop button.">
@@ -311,12 +314,16 @@ takes longer than a third of a second to finish loading the dashboard after a re
 - *There is food or a probe in the oven.* Take it out before preheating.
 - *The oven is cleaning*, or *isn't ready yet*. Try again in a moment.
 
-**Stop at target didn't turn the oven off.** The oven can't read another thermometer, so the card
-does the stopping. It only works while a card showing that oven is open in a browser.
+**Stop at target didn't turn the oven off.** The oven can't read another thermometer, so Home
+Assistant does the stopping, while the oven is cooking and not while it preheats. If the oven doesn't
+answer, Home Assistant keeps trying and shows a notification. Check that both the thermometer and the
+oven are reachable, and that Stop at target is on in the card's Settings.
 
 **The camera says Camera off.** The oven only sends pictures while it heats, unless it runs the
 Project July local server, which can wake the camera when you open the window. If the oven is
 heating and the window says *Waiting for a picture*, the oven hasn't sent one yet.
 
-**The card says Offline.** Home Assistant hasn't heard from the oven for a while. Check that the
-oven is on your network and that the oven's address in the integration's options is still right.
+**The card says Offline.** Home Assistant hasn't heard from the oven for a while. The card keeps the
+last temperature, mode and finish time, greyed. It has no Stop then, because Home Assistant can't
+reach the oven: use the oven itself. Check that the oven is on your network and that its
+address in the integration's options is still right.

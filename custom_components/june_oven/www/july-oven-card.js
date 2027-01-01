@@ -38,13 +38,14 @@
  *                                       # (e.g. a Combustion probe's Core Temperature) instead of the June probe
  *                                       # (food_sensor: is the same, for every oven in the card)
  *   food_target: 145                    # optional: that thermometer's target, in the card's unit
- *   food_auto_stop: false               # turn the oven off when the food reaches food_target (card must be open)
+ *   food_auto_stop: false               # turn the oven off when the food reaches food_target; Home Assistant does
+ *                                       # it, and keeps the probe and target with the oven once it is on
  * theme, camera_fps, hide_name, clock, mode_order, food_target, food_auto_stop and each oven's icon and food probe can also be changed in the card's own
  * Settings; those choices are kept in this browser and the config above is the starting point.
  */
 (() => {
   "use strict";
-  const VERSION = "0.5.19";
+  const VERSION = "0.5.20";
   const DOMAIN = "june_oven";
   const TAG = "july-oven-card";
   if (customElements.get(TAG)) return;
@@ -65,18 +66,32 @@
     return { cols, rows };
   }
   const USES_KEY = "july-oven-card:uses";
+  const TEMPS_KEY = "july-oven-card:temps";
   const MODE_LABEL = {
     bake: "Bake", roast: "Roast", broil: "Broil", airfry: "Air fry", toast: "Toast", reheat: "Reheat", warm: "Keep warm",
     slow_cook: "Slow cook", dehydrate: "Dehydrate", proof: "Proof", pizzaiolo: "Pizza", sous_vide: "Sous vide", grill: "Grill"
   };
   // Modes whose cavity temperature is fixed by the oven plan (const.py
   // FIXED_MODE_TEMPS_F); the review shows the value instead of a slider.
+  // These and the ranges below are °F, as the oven's plans are; fromF gives them in the card's unit.
   const FIXED_TEMPS = { broil: 500, toast: 500, reheat: 350, warm: 170, pizzaiolo: 500 };
   const FIXED_LABEL = { reheat: "Timed" };
   const GRILL_TEMP = { 0: 450, 1: 400, 2: 275 };
   const GRILL_LABEL = { 0: "High", 1: "Medium", 2: "Low" };
-  // Modes with a user temperature on a per-mode range (°F).
+  // Modes with a user temperature (°F): most share the oven's range, two have their own. The climate
+  // entity's own range and target belong to the last mode it ran, so they are not used for the others.
+  const OVEN_TEMP = { min: 100, max: 500, def: 350 };
   const MODE_TEMP = { proof: { min: 80, max: 110, def: 85 }, dehydrate: { min: 100, max: 160, def: 135 } };
+  const fromF = (f, unit) => (unit === "°C" ? ((f - 32) * 5) / 9 : f);
+  const fromC = (c, unit) => (unit === "°C" ? c : (c * 9) / 5 + 32);
+  const setTemp = (f, unit) => Math.round(fromF(f, unit));
+  // A mode's range in the card's unit, on round steps inside what the oven takes. Steps of 5, except
+  // Proof in °C, whose whole range is 16 degrees.
+  function modeRange(mode, unit) {
+    const t = MODE_TEMP[mode] || OVEN_TEMP, step = unit === "°C" && mode === "proof" ? 1 : 5;
+    const min = Math.ceil(fromF(t.min, unit) / step) * step, max = Math.floor(fromF(t.max, unit) / step) * step;
+    return { min, max, step, def: Math.round(fromF(t.def, unit) / step) * step };
+  }
   const DONE_WINDOW_MS = 30 * 60 * 1000;
   const REVIEW_MS = 5 * 60 * 1000;
   const TUCK_MS = 5000;
@@ -237,14 +252,17 @@
     const c = st(ids.climate);
     const unit = (hass.config && hass.config.unit_system && hass.config.unit_system.temperature) || "°F";
     const round = (v) => (Number.isFinite(+v) && v !== null ? Math.round(+v) : null);
-    const cur = c ? round(c.attributes.current_temperature) : null;
-    const tgt = c ? round(c.attributes.temperature) : null;
-    const preset = c && c.attributes.preset_mode;
-    const modeLabel = MODE_LABEL[preset] || titleCase(preset) || "Oven";
-    const phaseSt = st(ids.phase);
-    const phase = usable(phaseSt) ? phaseSt.state : c && c.attributes.hvac_action === "heating" ? "cooking" : "idle";
     const conn = st(ids.connected);
     const offline = !c || c.state === "unavailable" || (conn && conn.state === "off");
+    // Offline, the oven's entities are unavailable; its connectivity sensor says what it was last doing.
+    const last = (offline && conn && conn.attributes.last_known) || null;
+    const lastT = (v) => (Number.isFinite(v) ? Math.round(fromC(v, unit)) : null);
+    const cur = last ? lastT(last.current_temp_c) : c ? round(c.attributes.current_temperature) : null;
+    const tgt = last ? lastT(last.target_temp_c) : c ? round(c.attributes.temperature) : null;
+    const preset = last ? last.mode : c && c.attributes.preset_mode;
+    const modeLabel = MODE_LABEL[preset] || titleCase(preset) || "Oven";
+    const phaseSt = st(ids.phase);
+    const phase = last ? last.phase || "idle" : usable(phaseSt) ? phaseSt.state : c && c.attributes.hvac_action === "heating" ? "cooking" : "idle";
     const remaining = usable(st(ids.remaining)) ? num(st(ids.remaining)) : null;
     const elapsed = usable(st(ids.elapsed)) ? num(st(ids.elapsed)) : null;
     const progress = usable(st(ids.progress)) ? num(st(ids.progress)) : null;
@@ -271,13 +289,18 @@
     const since = elapsed !== null ? now - elapsed * 1000 : c && c.state !== "off" ? Date.parse(c.last_changed) : NaN;
     const m = { name, oic: ovenIcon(icon), ids, unit, tgt, cur, probe, since, modeLabel, chips: false, action: null, heroText: false, stale: false, qual: null, a: "", b: "", camera: "live", frameAge: "LIVE", food: { temp: foodT, target: foodTgt } };
     if (offline) {
-      const seen = conn ? Date.parse(conn.last_changed) : c ? Date.parse(c.last_updated) : NaN;
+      const seen = last && last.seen ? Date.parse(last.seen) : conn ? Date.parse(conn.last_changed) : c ? Date.parse(c.last_updated) : NaN;
       const since = Number.isFinite(seen) ? ago(now - seen) : "a while ago";
+      const on = phase !== "idle";
+      const due = last && last.due ? Date.parse(last.due) : NaN;
+      const was = phase === "cooking" ? "cooking" : phase === "preheated" ? "ready" : "heating";
+      // No Stop: Home Assistant can't reach the oven, so the button could only pretend.
       Object.assign(m, {
         key: "offline", word: "Offline", tone: "stale", icon: "offline", stale: true,
         hero: cur !== null ? `${cur}°` : "—", qual: since, bar: [0.5, "stale"],
-        a: "Oven not responding", b: phase !== "idle" ? `Last seen ${phase === "cooking" ? "cooking" : "heating"} · ${modeLabel}` : "Check that the oven is on and connected",
-        action: phase !== "idle" ? "stop" : null, camera: "stale", frameAge: since, heating: phase !== "idle"
+        a: on ? `Last seen ${was}${Number.isFinite(due) ? `, ${due > now ? "due" : "was due"} at ${clock(due)}` : ""}` : "Oven not responding",
+        b: on ? `${modeLabel}${tgt !== null ? ` ${tgt} ${unit}` : ""}. To stop it now, use the oven itself.` : "Check that the oven is on and connected",
+        camera: "stale", frameAge: since, heating: on
       });
       return m;
     }
@@ -485,7 +508,7 @@
     const line1 = o.multi ? `<div class="d2-m1 d2-cname">${m.oic}${esc(m.name)}</div>` : `<div class="d2-m1">${status(m)}</div>`;
     const line2 = o.multi ? `<div class="d2-m2">${status(m, "is-small")}</div>` : `<div class="d2-m2">${esc(m.key === "off" ? m.name : m.a)}</div>`;
     let act = action(m, { ...o, compact: true }, busy);
-    if (!act && m.key === "off") act = `<button class="d2-ghost" data-act="more" data-oven="${esc(m.ids.climate)}" aria-label="Choose a cook mode for ${esc(m.name)}">Start…</button>`;
+    if (!act && m.key === "off") act = `<button class="d2-ghost" data-act="start" data-oven="${esc(m.ids.climate)}" aria-label="Choose a cook mode for ${esc(m.name)}">Start…</button>`;
     return `<div class="d2-crow">
       <div class="d2-ccam">${cam(m, { compact: true })}</div>
       <div class="d2-chero${m.heroText ? " is-text" : ""}${m.stale ? " is-stale" : ""}">${deg(esc(hero))}</div>
@@ -576,7 +599,7 @@
         ${setRow("Card size", "Text, buttons and spacing. Larger reads better from across the room.", `<div class="d2-scale"><input class="d2-range d2-ui" type="range" min="80" max="150" step="5" value="${p.scale}" style="--p:${(p.scale - 80) / 70}" aria-label="Card size"><span class="d2-scale-v">${p.scale}%</span></div>`)}
         ${setRow("Mode icon size", "Only the cook mode tiles. Fill makes them as big as the layout allows.", seg("icon_size", ICON_SIZES, p.icon_size, "Mode icon size"))}
         ${setRow("Food probe", "Food temperature on the card and the wall graph. Pick another thermometer's sensor, such as a Combustion probe's Core Temperature, to use it instead of the June probe.", probeRows(ovens, choices))}
-        ${ovens.some((o) => o.probe) ? setRow("Food target", `For the other thermometer, in ${m.unit}: the card shows the food against it, and Stop at target turns the oven off when the food reaches it. The oven can't read that thermometer, so this card must be open for the stop.`, `<div class="d2-food">
+        ${ovens.some((o) => o.probe) ? setRow("Food target", `For the other thermometer, in ${m.unit}: the card shows the food against it, and with Stop at target, Home Assistant turns the oven off when the food reaches it, even with no card open. It tries again if the oven doesn't stop, and tells you.`, `<div class="d2-food">
           <input class="d2-foodin" data-k="food_target" type="text" inputmode="numeric" maxlength="3" autocomplete="off" placeholder="No target" value="${esc(p.food.target)}" aria-label="Food target in ${esc(m.unit)}">
           ${seg("food_auto_stop", [["true", "Stop at target"], ["false", "Show only"]], p.food.stop, "When the food reaches its target")}
         </div>`) : ""}
@@ -867,6 +890,52 @@
       return { columns: 12, rows: 6 + extra, min_columns: 6, min_rows: 1 };
     }
 
+    // The one-row card has no room for the cook modes and their review, so Start… opens them in a
+    // window: this same card at its standard size, for that oven. Nothing heats without the review.
+    _openStart(oven) {
+      if (this._dlg) return;
+      const o = this._conf(oven);
+      const d = document.createElement("dialog");
+      d.className = `jo-dlg c-d2 d2-${this._theme()}`;
+      d.setAttribute("aria-label", "Start a cook");
+      d.innerHTML = `<div class="jo-dlg-bar"><span class="jo-dlg-t" role="status">Start a cook</span><button class="d2-icbtn" aria-label="Close">${I.close}</button></div><div class="jo-dlg-card"></div>`;
+      const card = new this.constructor();
+      const { entity_2, entity_3, entity_4, ...config } = this._config;
+      card._started = () => this._closeStart();
+      // Home Assistant's messages can sit behind the window, so they show in its title as well.
+      card._say = (text) => { d.querySelector(".jo-dlg-t").textContent = text; };
+      card.setConfig({ ...config, entity: oven, icon: o.icon, name: o.name, probe: o.probe, entities: [], display_mode: "standard" });
+      // The window's settings are this card's.
+      card._prefsKey = this._prefsKey;
+      card._prefs = this._prefs;
+      card.layout = "grid";
+      card.hass = this._hass;
+      d.querySelector(".jo-dlg-card").append(card);
+      d.querySelector(".d2-icbtn").addEventListener("click", () => this._closeStart());
+      d.addEventListener("click", (e) => { if (e.target === d) this._closeStart(); });
+      // Escape closes a sheet in the window first, then the window.
+      d.addEventListener("keydown", (e) => { if (e.key === "Escape" && card._sheet) e.preventDefault(); }, true);
+      d.addEventListener("close", () => this._closeStart());
+      card.addEventListener("hass-more-info", () => this._closeStart());
+      this._dlg = { el: d, card };
+      this.shadowRoot.append(d);
+      d.showModal();
+    }
+
+    _closeStart() {
+      const dlg = this._dlg;
+      if (!dlg) return;
+      this._dlg = null;
+      this._prefs = dlg.card._prefs;
+      if (dlg.el.open) dlg.el.close();
+      dlg.el.remove();
+      this._html = "";
+      this._measure();
+      this._render();
+      const back = this.shadowRoot.querySelector('[data-act="start"]');
+      if (back) back.focus();
+    }
+
     // Home Assistant sets layout = "grid" for cards in a sections view (their box is fixed).
     set layout(value) {
       this._layout = value;
@@ -893,25 +962,90 @@
       this._hass = hass;
       if (!this._measured) this._measure();
       this._render();
-      this._foodAutoStop();
+      this._handOverFoodStop();
+      if (this._dlg) this._dlg.card.hass = hass;
     }
 
-    // Another thermometer: stop the oven once the food reaches food_target (food_auto_stop). Fires
-    // once per cook and re-arms when the oven goes idle. The June probe's own target is the oven's job.
-    _foodAutoStop() {
-      if (!this._pref("food_auto_stop") || this._foodTarget() === null || !this._hass) return;
-      this._probeFired = this._probeFired || {};
-      for (const o of this._ovens) {
-        if (!this._probeFor(this._conf(o))) { delete this._probeFired[o]; continue; }
-        const m = this._model(this._conf(o), Date.now());
-        const f = m && m.food ? m.food : null;
-        if (!m || m.key !== "cooking" || !f || f.temp == null || f.target == null || f.temp < f.target) {
-          delete this._probeFired[o];
-          continue;
-        }
-        if (this._probeFired[o]) continue;
-        this._probeFired[o] = true;
-        this._call("climate", "turn_off", {}, o, `Food reached ${f.target}${m.unit} - oven stopped`);
+    // ---- stop at the food target (Home Assistant does it; see food_stop.py) ----
+    // What Home Assistant will do for this oven: {configured, enabled, sensor, target_c}, or null while
+    // the oven is unavailable. A change made here counts until the oven's state carries it.
+    _foodStop(oven) {
+      const mine = this._foodSent && this._foodSent[oven];
+      if (mine) return mine;
+      const c = this._hass && this._hass.states[oven];
+      return (c && c.attributes.food_stop) || null;
+    }
+
+    _foodStopOn(oven) {
+      const f = this._foodStop(oven);
+      return f && f.configured ? !!f.enabled : !!this._pref("food_auto_stop");
+    }
+
+    // What Settings shows: Home Assistant's choice once there is one for an oven with another
+    // thermometer, else this browser's.
+    _stopShown() {
+      const set = this._allOvens().map((o) => this._foodStop(o.entity)).filter((f) => f && f.configured);
+      return set.length ? set.some((f) => f.enabled) : !!this._pref("food_auto_stop");
+    }
+
+    _foodShown(oven) {
+      const on = this._allOvens().find((o) => this._foodStopOn(o.entity) && this._probeFor(o));
+      const v = this._foodTarget(on ? on.entity : oven);
+      return v === null ? "" : String(v);
+    }
+
+    // Change the food probe, target or stop (for one oven, or every oven with another thermometer), in
+    // this browser and, where a stop is or was on, in Home Assistant.
+    _setFood(change, only, stop) {
+      const ovens = this._allOvens().map((o) => o.entity), was = this._stopShown();
+      const on = ovens.filter((id) => { const f = this._foodStop(id); return f && f.enabled; });
+      // Start from what the card shows, which may have been chosen in another browser.
+      const shown = this._foodShown(only || this._focusedOven());
+      for (const id of on) this._prefs.probes[id] = this._foodStop(id).sensor;
+      if (on.length) this._prefs.food_target = +shown;
+      this._prefs.food_auto_stop = was;
+      change(this._prefs);
+      const want = stop === undefined ? was : stop;
+      for (const id of only ? [only] : ovens) {
+        if (on.includes(id) || (this._probePref(this._conf(id)) && (want || stop !== undefined))) this._sendFoodStop(id, want);
+      }
+      this._prefsChanged();
+    }
+
+    // Send this card's probe, target and choice for one oven.
+    async _sendFoodStop(oven, want) {
+      const sensor = this._probePref(this._conf(oven)), target = this._foodPref();
+      const enabled = !!(want && sensor && target !== null);
+      const c = this._hass.states[oven];
+      // Home Assistant skips an unavailable oven without an error.
+      if (!c || c.state === "unavailable") { this._toast("The oven is offline, so Stop at target was not changed. Try again when it is back."); return false; }
+      const unit = this._hass.config.unit_system.temperature;
+      const sent = { configured: true, enabled, sensor: sensor || null, target_c: target === null ? null : unit === "°C" ? target : ((target - 32) * 5) / 9 };
+      this._foodSent = { ...this._foodSent, [oven]: sent };
+      const data = { enabled, ...(sensor ? { sensor } : {}), ...(target !== null ? { target } : {}) };
+      const ok = await this._call(DOMAIN, "set_food_stop", data, oven);
+      const clear = () => {
+        if (this._foodSent[oven] !== sent) return;
+        delete this._foodSent[oven];
+        this._html = "";
+        this._render();
+        if (this._sheet && this._sheet.kind === "settings") this._prefsChanged(true);
+      };
+      // The new state follows the answer; until it is here, show what was sent.
+      if (ok) setTimeout(clear, 3000); else clear();
+      return ok;
+    }
+
+    // Until someone has chosen, a choice kept in this browser or the YAML is handed to Home Assistant.
+    _handOverFoodStop() {
+      if (!this._pref("food_auto_stop")) return;
+      this._handed = this._handed || {};
+      for (const oven of this._ovens || []) {
+        const c = this._hass.states[oven], f = c && c.attributes.food_stop;
+        if (this._handed[oven] || !f || f.configured || c.state === "unavailable") continue;
+        if (!this._probePref(this._conf(oven)) || this._foodPref() === null) continue;
+        this._handed[oven] = true;
+        this._sendFoodStop(oven, true);
       }
     }
 
@@ -958,6 +1092,7 @@
       clearTimeout(this._reviewTimer);
       clearTimeout(this._cvTimer);
       clearTimeout(this._tuckTimer);
+      this._closeStart();
       if (this._onClick) this.shadowRoot.removeEventListener("click", this._onClick);
       if (this._onInput) this.shadowRoot.removeEventListener("input", this._onInput);
       if (this._onChange) this.shadowRoot.removeEventListener("change", this._onChange);
@@ -1531,6 +1666,18 @@
       try { const u = JSON.parse(localStorage.getItem(USES_KEY)); return u && typeof u === "object" ? u : {}; } catch (e) { return {}; }
     }
 
+    // The temperature each mode was last started at from the card, in °F, per oven.
+    _temps() {
+      try { const t = JSON.parse(localStorage.getItem(TEMPS_KEY)); return t && typeof t === "object" ? t : {}; } catch (e) { return {}; }
+    }
+
+    _keepTemp(r) {
+      if (r.fixed || ["grill", "toast", "reheat"].includes(r.mode)) return;
+      const t = this._temps();
+      t[r.oven] = { ...t[r.oven], [r.mode]: r.unit === "°C" ? (r.temp * 9) / 5 + 32 : r.temp };
+      try { localStorage.setItem(TEMPS_KEY, JSON.stringify(t)); } catch (e) { /* private window: not remembered */ }
+    }
+
     _countUse(oven, mode) {
       const u = this._uses();
       u[oven] = u[oven] || {};
@@ -1569,19 +1716,32 @@
       // card's food target, if set, stands in for the probe target.
       const ext = this._probeFor(o);
       if (ext) ids = { ...ids, probe: ext, probeTarget: null };
-      const food = ext ? { target: this._foodTarget() } : null;
+      const food = ext ? { target: this._foodTarget(o.entity) } : null;
       return ovenModel(hass, ids, ovenName(hass, ids, o), now, this._dismissed[o.entity], this._prefs.icons[o.entity] || o.icon, food);
     }
 
-    // The food probe chosen in Settings for this oven, else the config's `probe`; "" is the June probe.
+    // The food probe and target this card shows: those Home Assistant stops the oven by, when it does,
+    // so the card never shows another target than the one that counts. Else this browser's.
     _probeFor(o) {
+      const f = this._foodStop(o.entity);
+      return f && f.enabled && f.sensor ? f.sensor : this._probePref(o);
+    }
+
+    _foodTarget(oven) {
+      const f = this._foodStop(oven);
+      if (f && f.enabled && f.target_c !== null) return Math.round(fromC(f.target_c, this._hass.config.unit_system.temperature));
+      return this._foodPref();
+    }
+
+    // The food probe chosen in Settings for this oven, else the config's `probe`; "" is the June probe.
+    _probePref(o) {
       const p = this._prefs.probes || {};
       const v = Object.prototype.hasOwnProperty.call(p, o.entity) ? p[o.entity] : o.probe || this._pref("food_sensor");
       return typeof v === "string" && v.startsWith("sensor.") ? v : "";
     }
 
     // The food target for another thermometer, in the card's unit (food_target), or null.
-    _foodTarget() {
+    _foodPref() {
       const v = this._pref("food_target");
       return v !== null && v !== undefined && v !== "" && Number.isFinite(+v) && +v > 0 ? +v : null;
     }
@@ -1653,7 +1813,7 @@
       const now = Date.now();
       const m = this._model(this._conf(s.oven), now);
       if (s.kind === "review") el.innerHTML = review(s, m.name, m.unit, now, this._multi);
-      else if (s.kind === "settings") el.innerHTML = settingsSheet({ theme: this._theme(), camera_fps: this._fps(), hide_name: this._hideName(), clock: String(this._pref("clock")), mode_order: this._pref("mode_order") === "used" ? "used" : "oven", layout: this._layoutInfo(s.oven), scale: Math.round(this._ui() * 100), icon_size: this._iconSize(), food: { target: this._foodTarget() !== null ? String(this._foodTarget()) : "", stop: this._pref("food_auto_stop") ? "true" : "false" } }, m,
+      else if (s.kind === "settings") el.innerHTML = settingsSheet({ theme: this._theme(), camera_fps: this._fps(), hide_name: this._hideName(), clock: String(this._pref("clock")), mode_order: this._pref("mode_order") === "used" ? "used" : "oven", layout: this._layoutInfo(s.oven), scale: Math.round(this._ui() * 100), icon_size: this._iconSize(), food: { target: this._foodShown(s.oven), stop: this._stopShown() ? "true" : "false" } }, m,
         this._allOvens().map((o) => ({ m: this._model(o, now), icon: this._prefs.icons[o.entity] || o.icon, probe: this._probeFor(o) })), s.iconFor || s.oven, probeChoices(this._hass));
       else if (s.kind === "camera") el.innerHTML = cameraSheet(m);
       else if (s.kind === "history") el.innerHTML = historySheet(s, m, this._cooks[s.oven], this._pics, this._cookExt, (this._hass.locale && this._hass.locale.language) || this._hass.language || undefined);
@@ -1741,6 +1901,7 @@
       if (act === "menu") return this._sheet && this._sheet.kind === "menu" ? this._closeSheet() : this._openMenu(el, byKey);
       if (act === "sheet-close") return this._closeSheet();
       if (act === "more") return this._moreInfo(oven);
+      if (act === "start") return this._openStart(oven);
       if (act === "camera") {
         // The one-row card is too small for a window: Home Assistant's camera dialog instead.
         if (this._size === "compact") { const ids = ovenEntities(hass, oven); return this._moreInfo(ids.camera || oven); }
@@ -1828,10 +1989,9 @@
     _handleChange(e) {
       if (e.target.matches(".d2-ui")) return this._prefsChanged();
       if (e.target.matches(".d2-probe")) {
-        const oven = e.target.dataset.oven;
-        this._prefs.probes[oven] = e.target.value;
+        const oven = e.target.dataset.oven, v = e.target.value;
         delete this._hist[oven];
-        return this._prefsChanged();
+        return this._setFood((p) => { p.probes[oven] = v; }, oven);
       }
       if (e.target.matches(".d2-temp-in")) this._commitTyped(e.target);
       if (e.target.matches(".d2-timer-in, .d2-timer-h")) {
@@ -1848,11 +2008,11 @@
       if (e.target.matches(".d2-foodin")) {
         const k = e.target.dataset.k;
         if (k === "food_target") {
-          const v = parseInt(e.target.value, 10);
+          const v = parseInt(e.target.value, 10), shown = this._foodShown(this._sheet && this._sheet.oven);
           if (Number.isFinite(v) && v > 0) this._setPref(k, v);
           // Cleared: no target, whatever the YAML says.
-          else if (!e.target.value.trim()) { this._prefs[k] = ""; this._prefsChanged(); }
-          else e.target.value = this._foodTarget() !== null ? String(this._foodTarget()) : "";
+          else if (!e.target.value.trim()) this._setFood((p) => { p[k] = ""; });
+          else e.target.value = shown;
         } else {
           this._setPref(k, e.target.value.trim());
         }
@@ -1879,8 +2039,8 @@
         if (oven) this._prefs.icons[oven] = v;
       } else if (k === "camera_fps") this._prefs[k] = +v;
       else if (k === "hide_name") this._prefs[k] = v === "true";
-      else if (k === "food_auto_stop") this._prefs[k] = v === "true";
-      else if (k === "food_target") this._prefs[k] = +v;
+      else if (k === "food_auto_stop") return this._setFood((p) => { p[k] = v === "true"; }, null, v === "true");
+      else if (k === "food_target") return this._setFood((p) => { p[k] = +v; });
       else this._prefs[k] = v;
       this._prefsChanged();
     }
@@ -1906,6 +2066,7 @@
     }
 
     _toast(message) {
+      if (this._say) this._say(message);
       this.dispatchEvent(new CustomEvent("hass-notification", { detail: { message }, bubbles: true, composed: true }));
     }
 
@@ -1930,19 +2091,18 @@
     }
 
     _openReview(oven, mode, byKey) {
-      const c = this._hass.states[oven];
-      const step = (c && +c.attributes.target_temp_step) || 5;
-      const min = (c && +c.attributes.min_temp) || 100, max = (c && +c.attributes.max_temp) || 500;
-      const r = { kind: "review", oven, mode, step, min, max, temp: 350, fixed: false, level: 5, timer: null, until: Date.now() + REVIEW_MS, byKey };
+      const c = this._hass.states[oven], unit = this._hass.config.unit_system.temperature;
+      const range = modeRange(mode, unit);
+      const r = { kind: "review", oven, mode, unit, ...range, temp: range.def, fixed: false, level: 5, timer: null, until: Date.now() + REVIEW_MS, byKey };
       if (mode in FIXED_TEMPS) {
         r.fixed = true;
-        r.temp = FIXED_TEMPS[mode];
-      } else {
-        const mt = MODE_TEMP[mode];
-        if (mt) { r.min = mt.min; r.max = mt.max; }
-        // The oven's last target, when it fits this mode's range; otherwise the mode's usual temperature.
-        const last = c && c.attributes.temperature !== null && Number.isFinite(+c.attributes.temperature) ? +c.attributes.temperature : null;
-        r.temp = snap(r, last !== null && last >= r.min && last <= r.max ? last : (mt ? mt.def : 350));
+        r.temp = setTemp(FIXED_TEMPS[mode], unit);
+      } else if (mode !== "grill") {
+        // The temperature this mode last ran at: the oven's, if it ran last, else the one started here.
+        const last = c && c.attributes.preset_mode === mode ? parseFloat(c.attributes.temperature) : NaN;
+        const mine = (this._temps()[oven] || {})[mode];
+        const t = Number.isFinite(last) ? last : Number.isFinite(mine) ? fromF(mine, unit) : range.def;
+        r.temp = snap(r, t >= r.min - r.step && t <= r.max + r.step ? t : range.def);
       }
       if (mode === "toast") {
         const ids = ovenEntities(this._hass, oven);
@@ -1953,7 +2113,7 @@
         const ids = ovenEntities(this._hass, oven);
         const gh = ids.grillHeat && this._hass.states[ids.grillHeat];
         r.grill = gh && Number.isFinite(+gh.state) ? Math.min(2, Math.max(0, +gh.state)) : 0;
-        r.temp = GRILL_TEMP[r.grill];
+        r.temp = setTemp(GRILL_TEMP[r.grill], r.unit);
       }
       if (mode === "reheat") r.timer = 60;
       this._openSheet(r);
@@ -1973,7 +2133,8 @@
     _setTemp(v, typing) {
       const r = this._sheet;
       if (!r || r.kind !== "review" || !Number.isFinite(v)) return;
-      r.temp = snap(r, v);
+      // A temperature the oven sets is shown and sent as it is (350 °F is 177 °C, not 175).
+      r.temp = r.fixed || r.mode === "grill" ? v : snap(r, v);
       const range = this._overEl.querySelector(".d2-temp-range"), input = this._overEl.querySelector(".d2-temp-in");
       if (range) { range.value = r.temp; range.style.setProperty("--p", fill(r)); }
       if (input && !typing) input.value = r.temp;
@@ -2020,7 +2181,7 @@
       const ids = ovenEntities(this._hass, r.oven);
       if (!ids.grillHeat) return;
       r.grill = Math.min(2, Math.max(0, v));
-      r.temp = GRILL_TEMP[r.grill];
+      r.temp = setTemp(GRILL_TEMP[r.grill], r.unit);
       this._renderOver();
       await this._call("number", "set_value", { value: r.grill }, ids.grillHeat);
     }
@@ -2060,8 +2221,10 @@
       }
       if (r.timer) await this._call("june_oven", "set_timer", { minutes: r.timer }, r.oven);
       this._countUse(r.oven, r.mode);
+      this._keepTemp(r);
       this._toast(r.timer ? `Started with a ${r.timer} min timer` : `Preheating to ${r.temp}°`);
       if (this._sheet === r) this._closeSheet();
+      if (this._started) this._started();
     }
   }
 
@@ -2406,6 +2569,13 @@ ha-card{height:100%;overflow:hidden;overflow:clip;background:none;border:none;bo
 .c-d2.d2-wall .d2-page{align-content:center}
 .c-d2 .d2-idle.no-dots .d2-pager{padding-top:var(--py)}
 /* ---- Sheets layer ---- */
+/* ---- The one-row card's start window ---- */
+.jo-dlg.c-d2{position:fixed;inset:0;margin:auto;width:min(500px,calc(100vw - 24px));height:min(456px,calc(100dvh - 24px));max-width:none;max-height:none;padding:0;border:0;border-radius:16px;flex-direction:column;overflow:hidden}
+.jo-dlg.c-d2[open]{display:flex}
+.jo-dlg::backdrop{background:rgba(0,0,0,.6)}
+.jo-dlg-bar{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:56px;padding:4px 16px;border-bottom:1px solid var(--line)}
+.jo-dlg-t{font:500 17px/22px var(--f);min-width:0}
+.jo-dlg-card{flex:1;min-height:0;--ha-card-border-radius:0px}
 .jo-over[hidden]{display:none!important}
 .c-d2.jo-over{position:absolute;inset:0;z-index:10;background:none;box-shadow:none;container-type:size}
 .c-d2 .d2-sheet{box-shadow:inset 0 0 0 1px var(--rim)}

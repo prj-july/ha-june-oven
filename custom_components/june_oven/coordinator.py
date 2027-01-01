@@ -22,6 +22,7 @@ from .const import (
 )
 
 if TYPE_CHECKING:
+    from .food_stop import FoodStop
     from .history import CookHistory
 
 _LOGGER = logging.getLogger(__name__)
@@ -44,6 +45,7 @@ class JuneDataUpdateCoordinator(DataUpdateCoordinator[JuneState]):
         self.toast_level = DEFAULT_TOAST_LEVEL
         self.grill_heat = DEFAULT_GRILL_HEAT
         self.history: CookHistory | None = None
+        self.food_stop: FoodStop | None = None
         self.client.set_update_callback(self.async_set_updated_data)
 
     async def _async_update_data(self) -> JuneState:
@@ -54,4 +56,6 @@ class JuneDataUpdateCoordinator(DataUpdateCoordinator[JuneState]):
 
     async def async_shutdown(self) -> None:
         """Stop the underlying client."""
+        if self.food_stop is not None:
+            self.food_stop.async_stop()
         await self.client.async_stop()

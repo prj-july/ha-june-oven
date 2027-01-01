@@ -346,7 +346,7 @@ in Home Assistant instead of relying on the examples below.
 | Entity | Type | Purpose |
 | --- | --- | --- |
 | Oven | Climate | Start or cancel cooking, select a mode, and set target temperature |
-| Connectivity | Binary sensor | Reports whether the server says the oven is connected |
+| Connectivity | Binary sensor | On while Home Assistant hears from the oven. While it is off, its `last_known` attribute holds what the oven was last doing |
 | Preheat ready | Binary sensor | Pulses on for 30 seconds when the oven finishes preheating |
 | Cook done | Binary sensor | Pulses on for 30 seconds after a cook ends without cancellation |
 | Food probe | Sensor | Latest connected probe temperature |
@@ -393,6 +393,28 @@ The oven's reading of that command has not been verified on every firmware. If
 the oven treats it as the cook's total time, the cook gets shorter instead of
 longer, never longer than asked. Check the **Time remaining** sensor after the
 first use.
+
+### Stopping at a food temperature
+
+The June probe has its own target on the oven. For another thermometer, such
+as a Combustion probe, Home Assistant can turn the oven off when the food
+reaches a target. Turn it on in the card under **Settings → Food target →
+Stop at target**, or with the **June Oven: Set food stop** action:
+
+```yaml
+action: june_oven.set_food_stop
+target:
+  entity_id: climate.kitchen_oven
+data:
+  enabled: true
+  sensor: sensor.combustion_core_temperature
+  target: 145
+```
+
+It acts while the oven is cooking, not while it preheats, and stays on for
+every cook until you turn it off. If the oven doesn't stop, Home Assistant
+keeps trying until the cook ends and shows a notification. It needs the
+thermometer and the oven to be reachable, so stay nearby.
 
 ### Ready and done events
 
@@ -442,11 +464,13 @@ entity: climate.kitchen_oven
 | `mode_order` | `oven` | Cook mode tiles in the oven's order, or `used`: most used first, counting the cooks started from the card on that oven in that browser |
 | `probe` | none | Another thermometer's temperature sensor to use for food temperature instead of the June probe, for example a [Combustion](https://github.com/legrego/homeassistant-combustion) probe's `Core Temperature` (per oven in `entities`: `probe:`; `food_sensor` is the same for every oven) |
 | `food_target` | none | That thermometer's target, in the card's unit. The card shows the food against it |
-| `food_auto_stop` | `false` | Turn the oven off when the food reaches `food_target`. The oven can't read the other thermometer, so a card must be open for this |
+| `food_auto_stop` | `false` | Turn the oven off when the food reaches `food_target`. Home Assistant does it, so no card needs to be open; see [Stopping at a food temperature](#stopping-at-a-food-temperature) |
 
 `theme`, `camera_fps`, `hide_name`, `clock`, `mode_order`, `columns`, `rows`, `scale`, `icon_size`, `food_target`, `food_auto_stop` and every oven's icon and food probe can also be
 changed from the card's own **Settings** tile. Those choices are kept in that
-browser; the YAML values are the starting point.
+browser; the YAML values are the starting point. The exception is Stop at
+target: once it is on, its thermometer and target are kept in Home Assistant,
+and every card shows those.
 
 Several ovens, each with its own icon:
 
@@ -473,7 +497,8 @@ Sizes on a sections dashboard:
 - **Standard:** 12 × 6.
 - **Wall tablet:** full width × 8.
 - **Panel view:** the card fills the view, down to the bottom of the window.
-- **Compact:** 12 × 1.
+- **Compact:** 12 × 1. **Start…** opens the cook modes and their review in a
+  window.
 - **Several ovens:** one extra row per oven.
 
 What the card does:

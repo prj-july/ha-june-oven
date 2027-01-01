@@ -29,6 +29,31 @@ set_timer:
           step: 1
           unit_of_measurement: min
 
+set_food_stop:
+  target:
+    entity:
+      integration: june_oven
+      domain: climate
+  fields:
+    enabled:
+      required: true
+      default: true
+      selector:
+        boolean:
+    sensor:
+      selector:
+        entity:
+          domain: sensor
+          device_class: temperature
+    target:
+      example: 145
+      selector:
+        number:
+          min: 1
+          max: 500
+          step: 1
+          mode: box
+
 wake_camera:
   target:
     entity:

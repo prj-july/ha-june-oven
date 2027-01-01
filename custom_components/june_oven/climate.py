@@ -16,8 +16,10 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_platform
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .api import JuneError
 from .const import (
@@ -30,6 +32,7 @@ from .const import (
     MAX_TEMP_F,
     MIN_TEMP_F,
     MODE_TEMP_RANGES_F,
+    NO_RESTART_MODES,
     normalize_mode,
 )
 from .coordinator import JuneDataUpdateCoordinator
@@ -38,6 +41,7 @@ from .protocol import celsius_to_fahrenheit
 
 SERVICE_ADD_COOK_TIME = "add_cook_time"
 SERVICE_SET_TIMER = "set_timer"
+SERVICE_SET_FOOD_STOP = "set_food_stop"
 
 
 async def async_setup_entry(
@@ -61,6 +65,15 @@ async def async_setup_entry(
             )
         },
         "async_set_timer",
+    )
+    entity_platform.async_get_current_platform().async_register_entity_service(
+        SERVICE_SET_FOOD_STOP,
+        {
+            vol.Required("enabled"): cv.boolean,
+            vol.Optional("sensor"): cv.entity_domain("sensor"),
+            vol.Optional("target"): vol.All(vol.Coerce(float), vol.Range(min=1)),
+        },
+        "async_set_food_stop",
     )
 
 
@@ -208,7 +221,13 @@ class JuneOvenClimate(JuneEntity, ClimateEntity):
             return
         if preset_mode not in DEFAULT_MODES:
             raise HomeAssistantError(f"Unsupported June cook mode: {preset_mode}")
-        temperature, plan_index = self._start_args(preset_mode, self.target_temperature)
+        # A temperature that belonged to the last mode (a fixed one, or one from
+        # a narrow range) says nothing about this one.
+        last = self.preset_mode
+        owned = last in NO_RESTART_MODES or last in MODE_TEMP_RANGES_F
+        temperature, plan_index = self._start_args(
+            preset_mode, self._default_temp_f if owned else self.target_temperature
+        )
         await self._run(
             self.coordinator.client.async_set_mode(preset_mode, temperature, plan_index)
         )
@@ -220,6 +239,30 @@ class JuneOvenClimate(JuneEntity, ClimateEntity):
     async def async_set_timer(self, minutes: float) -> None:
         """Set the oven's native timer to a duration (timed cooks)."""
         await self._run(self.coordinator.client.async_set_timer(minutes))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the food stop, which the card's Settings show and change."""
+        food_stop = self.coordinator.food_stop
+        return {"food_stop": food_stop.as_dict()} if food_stop is not None else {}
+
+    async def async_set_food_stop(
+        self, enabled: bool, sensor: str | None = None, target: float | None = None
+    ) -> None:
+        """Turn the oven off when ``sensor`` reaches ``target`` (or don't)."""
+        if enabled and (sensor is None or target is None):
+            raise HomeAssistantError("Choose a thermometer and a target temperature")
+        food_stop = self.coordinator.food_stop
+        if food_stop is None:
+            raise HomeAssistantError("The oven is still starting")
+        target_c = None
+        if target is not None:
+            target_c = TemperatureConverter.convert(
+                target,
+                self.hass.config.units.temperature_unit,
+                UnitOfTemperature.CELSIUS,
+            )
+        await food_stop.async_set(enabled, sensor, target_c)
 
     @staticmethod
     async def _run(operation: Any) -> None:
